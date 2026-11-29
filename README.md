@@ -95,6 +95,10 @@ CLOUDINARY_API_SECRET=
 ## Project Structure
 
 ```
+docs/                 # Workflow docs (Markdown → DOCX/PDF); see docs/README.md
+├── individual/       # Source of truth per topic
+├── export/           # Generated .docx + executive PDF
+└── DOCUMENTATION-RULES.md
 src/
 ├── app/
 │   ├── api/          # REST API routes
