@@ -3,6 +3,10 @@ import { join } from "path";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { effectiveDeployState, isAppReady, isDeployRunning } from "@/lib/deploy/stale";
+import {
+  clearDeployInProgressWhenHealthy,
+  clearStuckDeployInProgressFlag,
+} from "@/lib/deploy/runtime-flags";
 
 function readFileText(path: string): string | null {
   try {
@@ -44,6 +48,14 @@ export async function GET() {
       database: "connected",
       deployStatus,
     });
+
+    let clearedDeployFlag = false;
+    if (appReady && !deployRunning) {
+      clearedDeployFlag = clearDeployInProgressWhenHealthy();
+    } else {
+      clearedDeployFlag = clearStuckDeployInProgressFlag(deployStatus);
+    }
+
     return NextResponse.json({
       status: "ok",
       database: "connected",
@@ -52,6 +64,7 @@ export async function GET() {
       deployState,
       deployRunning,
       deployMessage: deployStatus?.message ?? null,
+      clearedDeployFlag,
       timestamp: new Date().toISOString(),
     });
   } catch {
