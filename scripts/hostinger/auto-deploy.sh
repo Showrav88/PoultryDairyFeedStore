@@ -25,13 +25,16 @@ log "=== run start (branch=${BRANCH}) ==="
 
 git -C "$APP_DIR" config --global --add safe.directory "$APP_DIR" 2>/dev/null || true
 
-# Sync deploy scripts from GitHub FIRST so lock helpers self-heal without SSH.
-log "git fetch origin/${BRANCH} (refresh deploy scripts) ..."
+log "git fetch origin/${BRANCH} ..."
 git -C "$APP_DIR" fetch origin "$BRANCH"
-git -C "$APP_DIR" reset --hard "origin/${BRANCH}"
-git -C "$APP_DIR" clean -fd \
-  -e .env -e .env.local -e node_modules -e .next -e logs \
-  -e .deploy-sha -e .deploy-status -e .deploy.lock -e .deploy-in-progress -e src/generated
+
+LOCAL_SHA="$(git -C "$APP_DIR" rev-parse HEAD 2>/dev/null || echo "")"
+REMOTE_SHA="$(git -C "$APP_DIR" rev-parse "origin/${BRANCH}" 2>/dev/null || echo "")"
+
+if [[ -z "$LOCAL_SHA" || -z "$REMOTE_SHA" ]]; then
+  log "ERROR: could not resolve git SHAs"
+  exit 1
+fi
 
 # shellcheck disable=SC1091
 source "${APP_DIR}/deploy/deploy-lock.sh"
@@ -46,35 +49,37 @@ if ! flock -n 9; then
   exit 0
 fi
 
-# Let deploy-newproject handle duplicate deploy detection (do not skip early on pgrep).
-
-LOCAL_SHA="$(git -C "$APP_DIR" rev-parse HEAD 2>/dev/null || echo "")"
-REMOTE_SHA="$(git -C "$APP_DIR" rev-parse "origin/${BRANCH}" 2>/dev/null || echo "")"
-
-if [[ -z "$LOCAL_SHA" || -z "$REMOTE_SHA" ]]; then
-  log "ERROR: could not resolve git SHAs"
-  exit 1
-fi
+NEEDS_DEPLOY=0
 
 if [[ "$LOCAL_SHA" == "$REMOTE_SHA" ]]; then
   LIVE_SHA=""
   if [[ -f "${APP_DIR}/.deploy-sha" ]]; then
     LIVE_SHA="$(tr -d '[:space:]' < "${APP_DIR}/.deploy-sha" 2>/dev/null || true)"
   fi
-  if [[ -n "$LIVE_SHA" && "${LIVE_SHA:0:7}" == "${REMOTE_SHA:0:7}" ]]; then
-    log "No change on origin/${BRANCH} and app at ${LIVE_SHA:0:7} — skip deploy"
-    exit 0
-  fi
   if curl --fail --silent --max-time 8 http://127.0.0.1:5001/api/health >/dev/null 2>&1; then
-    SHORT_SHA="$(echo "$REMOTE_SHA" | cut -c1-7)"
-    echo "$SHORT_SHA" | sudo -u "$APP_USER" tee "${APP_DIR}/.deploy-sha" >/dev/null
     rm -f "${APP_DIR}/.deploy-in-progress"
-    log "App healthy at git ${SHORT_SHA} — repaired .deploy-sha without redeploy"
+    SHORT_SHA="$(echo "$REMOTE_SHA" | cut -c1-7)"
+    if [[ -n "$LIVE_SHA" && "${LIVE_SHA:0:7}" == "${SHORT_SHA}" ]]; then
+      log "No change on origin/${BRANCH} and app healthy at ${SHORT_SHA} — skip (no git reset)"
+      exit 0
+    fi
+    echo "$SHORT_SHA" | sudo -u "$APP_USER" tee "${APP_DIR}/.deploy-sha" >/dev/null
+    log "App healthy — repaired .deploy-sha at ${SHORT_SHA} without redeploy"
     exit 0
   fi
-  log "Git already at ${REMOTE_SHA:0:7} but app unhealthy — retry deploy"
+  log "Git at ${REMOTE_SHA:0:7} but app unhealthy — retry deploy (no git reset)"
+  NEEDS_DEPLOY=1
 else
-  log "Change detected ${LOCAL_SHA:0:7} -> ${REMOTE_SHA:0:7} — running ${DEPLOY_CMD}"
+  log "Change detected ${LOCAL_SHA:0:7} -> ${REMOTE_SHA:0:7} — sync tree then deploy"
+  git -C "$APP_DIR" reset --hard "origin/${BRANCH}"
+  git -C "$APP_DIR" clean -fd \
+    -e .env -e .env.local -e node_modules -e .next -e logs \
+    -e .deploy-sha -e .deploy-status -e .deploy.lock -e .deploy-in-progress -e src/generated
+  NEEDS_DEPLOY=1
+fi
+
+if [[ "$NEEDS_DEPLOY" -eq 0 ]]; then
+  exit 0
 fi
 
 if [[ ! -x "$DEPLOY_CMD" ]]; then
